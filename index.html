@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quest 3D photo viewer (MPO)</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;background:#10202b;color:#eef4f2;font:18px/1.5 system-ui,sans-serif;padding:24px;max-width:900px;margin:auto}
+h1{font-size:1.7rem;margin:0 0 16px}
+button,label.pick{font:inherit;padding:12px 20px;border-radius:8px;border:0;background:#f2c14e;color:#10202b;cursor:pointer;margin:0 8px 8px 0;display:inline-block}
+button:disabled{opacity:.4}
+input{position:absolute;opacity:0;width:1px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+.pair img{width:100%}
+</style>
+</head>
+<body>
+<h1>3D photo viewer for MPO files</h1>
+<label class="pick">Open .mpo files<input id="file" type="file" multiple></label>
+<button id="vr" disabled>View in 3D</button>
+<button id="swap" disabled>Swap left and right</button>
+<p id="msg" role="status">Choose one or more photos, then select “View in 3D”.</p>
+<div class="pair"><img id="pl" alt=""><img id="pr" alt=""></div>
+<p>In the headset: right stick left/right moves the scene nearer or farther, up/down changes screen size. Trigger shows the next photo, B or Y the previous one, A or X swaps eyes. Press the Meta button to leave.</p>
+<script>
+const $=id=>document.getElementById(id);
+let files=[],index=0,pair=null,swapped=false,session=null,gl,prog,tex=[],ref,aspect=4/3,width=2.4,shift=0,busy=false,held={};
+
+// An MPO is several JPEGs back to back. Walk each one so embedded thumbnails are skipped.
+function splitMPO(b){
+  const out=[];let i=0;
+  while(i<b.length-3){
+    if(!(b[i]===255&&b[i+1]===216&&b[i+2]===255)){i++;continue}
+    const start=i;let p=i+2,end=0;
+    while(p<b.length-3){
+      if(b[p]!==255)break;
+      const m=b[p+1];
+      if(m===255){p++;continue}
+      const len=(b[p+2]<<8)|b[p+3];
+      p+=2+len;
+      if(m===0xDA){ // image data: find the end marker
+        for(;p<b.length-1;p++){
+          if(b[p]===255){
+            if(b[p+1]===217){end=p+2;break}
+            if(b[p+1]!==0&&b[p+1]!==255&&(b[p+1]<208||b[p+1]>215))break; // another segment (progressive JPEG)
+          }
+        }
+        if(end)break;
+      }
+    }
+    if(end){out.push(b.subarray(start,end));i=end}else i=start+2;
+  }
+  return out;
+}
+
+async function load(n){
+  if(busy||!files.length)return;
+  busy=true;
+  index=(n+files.length)%files.length;
+  const f=files[index];
+  try{
+    const parts=splitMPO(new Uint8Array(await f.arrayBuffer()));
+    if(parts.length<2)throw new Error('it holds only one image');
+    const blobs=parts.slice(0,2).map(p=>new Blob([p],{type:'image/jpeg'}));
+    let bm=await Promise.all(blobs.map(x=>createImageBitmap(x)));
+    const k=Math.min(1,4096/Math.max(bm[0].width,bm[0].height));
+    if(k<1)bm=await Promise.all(blobs.map(x=>createImageBitmap(x,{resizeWidth:Math.round(bm[0].width*k),resizeHeight:Math.round(bm[0].height*k),resizeQuality:'high'})));
+    aspect=bm[0].width/bm[0].height;
+    pair=bm;
+    for(const id of ['pl','pr']){if($(id).src)URL.revokeObjectURL($(id).src)}
+    $('pl').src=URL.createObjectURL(blobs[0]);$('pr').src=URL.createObjectURL(blobs[1]);
+    if(gl)upload();
+    $('msg').textContent=`${f.name} (${index+1} of ${files.length})`;
+    $('swap').disabled=false;
+    $('vr').disabled=!navigator.xr;
+    if(!navigator.xr)$('msg').textContent+='. 3D needs the Quest browser and an https address.';
+  }catch(e){$('msg').textContent=`Couldn’t open ${f.name}: ${e.message}. Choose another file.`}
+  busy=false;
+}
+
+function upload(){
+  pair.forEach((img,i)=>{
+    gl.bindTexture(gl.TEXTURE_2D,tex[i]);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);
+    gl.generateMipmap(gl.TEXTURE_2D);
+  });
+}
+
+function initGL(){
+  gl=document.createElement('canvas').getContext('webgl2',{xrCompatible:true,antialias:true});
+  const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);gl.attachShader(prog,o)};
+  prog=gl.createProgram();
+  sh(gl.VERTEX_SHADER,`#version 300 es
+  uniform mat4 P,V;uniform vec2 half_;out vec2 uv;
+  void main(){vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;
+  uv=vec2(c.x*.5+.5,.5-c.y*.5);gl_Position=P*V*vec4(c*half_,-2.,1.);}`);
+  sh(gl.FRAGMENT_SHADER,`#version 300 es
+  precision highp float;uniform sampler2D t;uniform float s;in vec2 uv;out vec4 o;
+  void main(){vec2 q=uv+vec2(s,0.);vec4 c=texture(t,q);o=(q.x<0.||q.x>1.)?vec4(0,0,0,1):c;}`);
+  gl.linkProgram(prog);
+  tex=[0,1].map(()=>{const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return t});
+}
+
+function once(key,down,fn){if(down&&!held[key])fn();held[key]=down}
+
+function controls(){
+  for(const src of session.inputSources){
+    const g=src.gamepad;if(!g)continue;
+    const h=src.handedness,x=g.axes[2]||0,y=g.axes[3]||0;
+    if(Math.abs(x)>.3&&Math.abs(x)>Math.abs(y))shift=Math.max(-.15,Math.min(.15,shift+x*.0006));
+    if(Math.abs(y)>.3&&Math.abs(y)>Math.abs(x))width=Math.max(.8,Math.min(6,width-y*.02));
+    once(h+'t',!!g.buttons[0]?.pressed,()=>load(index+1));
+    once(h+'a',!!g.buttons[4]?.pressed,()=>swapped=!swapped);
+    once(h+'b',!!g.buttons[5]?.pressed,()=>load(index-1));
+  }
+}
+
+function frame(_,f){
+  session.requestAnimationFrame(frame);
+  controls();
+  const pose=f.getViewerPose(ref),layer=session.renderState.baseLayer;
+  if(!pose)return;
+  gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);
+  gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.useProgram(prog);
+  const u=n=>gl.getUniformLocation(prog,n);
+  for(const view of pose.views){
+    const vp=layer.getViewport(view),right=view.eye==='right';
+    gl.viewport(vp.x,vp.y,vp.width,vp.height);
+    gl.bindTexture(gl.TEXTURE_2D,tex[(right!==swapped)?1:0]);
+    gl.uniformMatrix4fv(u('P'),false,view.projectionMatrix);
+    gl.uniformMatrix4fv(u('V'),false,view.transform.inverse.matrix);
+    gl.uniform2f(u('half_'),width/2,width/2/aspect);
+    gl.uniform1f(u('s'),(right?-shift:shift)/2);
+    gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+  }
+}
+
+$('file').onchange=e=>{files=[...e.target.files].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));load(0)};
+$('swap').onclick=()=>{swapped=!swapped;const a=$('pl').src;$('pl').src=$('pr').src;$('pr').src=a};
+$('vr').onclick=async()=>{
+  try{
+    session=await navigator.xr.requestSession('immersive-vr');
+    session.onend=()=>{session=null};
+    if(!gl){initGL()}
+    await gl.makeXRCompatible();
+    upload();
+    session.updateRenderState({baseLayer:new XRWebGLLayer(session,gl)});
+    ref=await session.requestReferenceSpace('local');
+    session.requestAnimationFrame(frame);
+  }catch(e){$('msg').textContent=`3D didn’t start: ${e.message}. Open this page in the Quest browser over https.`}
+};
+</script>
+</body>
+</html>
