@@ -18,6 +18,9 @@ input{position:absolute;opacity:0;width:1px}
 <body>
 <h1>3D photo viewer for MPO files</h1>
 <label class="pick">Open .mpo files<input id="file" type="file" multiple></label>
+<label class="pick">Open a folder<input id="folder" type="file" webkitdirectory></label>
+<button id="prev" disabled>◀ Previous</button>
+<button id="next" disabled>Next ▶</button>
 <button id="vr" disabled>View in 3D</button>
 <button id="swap" disabled>Swap left and right</button>
 <p id="msg" role="status">Choose one or more photos, then select “View in 3D”.</p>
@@ -140,7 +143,26 @@ function frame(_,f){
   }
 }
 
-$('file').onchange=e=>{files=[...e.target.files].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));load(0)};
+const byName=(a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true});
+function choose(list){
+  const found=[...list].filter(f=>/\.mpo$/i.test(f.name));
+  if(!found.length){$('msg').textContent='No .mpo files there. Choose another folder or file.';return}
+  // Keep earlier picks, so choosing one file at a time still builds a list.
+  const key=f=>(f.webkitRelativePath||f.name)+f.size;
+  const all=new Map(files.map(f=>[key(f),f]));
+  found.forEach(f=>all.set(key(f),f));
+  files=[...all.values()].sort(byName);
+  $('prev').disabled=$('next').disabled=files.length<2;
+  const first=found.sort(byName)[0];
+  load(files.findIndex(f=>key(f)===key(first)));
+}
+for(const id of ['file','folder'])$(id).onchange=e=>{choose(e.target.files);e.target.value=''};
+$('prev').onclick=()=>load(index-1);
+$('next').onclick=()=>load(index+1);
+addEventListener('keydown',e=>{
+  if(e.key==='ArrowLeft')load(index-1);
+  if(e.key==='ArrowRight')load(index+1);
+});
 $('swap').onclick=()=>{swapped=!swapped;const a=$('pl').src;$('pl').src=$('pr').src;$('pr').src=a};
 $('vr').onclick=async()=>{
   try{
