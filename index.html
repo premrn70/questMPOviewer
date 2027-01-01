@@ -65,14 +65,14 @@ async function openMPO(f){
 
 // Side-by-side MP4 (converted on the PC): one video, each half is one eye.
 async function openMP4(f){
-  const sbs=/[-_](h?sbs)/i.test(f.name);
+  const sbs=/[-_]([hf]?sbs)/i.test(f.name),full=/[-_]fsbs/i.test(f.name);
   const edge=await Promise.all([f.slice(0,4e6),f.slice(Math.max(0,f.size-4e6))].map(b=>b.text()));
   if(!sbs&&edge.some(t=>t.includes('mvcC')))throw new Error('this is an original JVC 3D file. Quest can’t decode its second view, so convert it to side-by-side on your PC first');
   const v=document.createElement('video'),url=URL.createObjectURL(f);
   v.src=url;v.playsInline=true;v.preload='auto';
   await new Promise((ok,no)=>{v.onloadeddata=ok;v.onerror=()=>no(new Error('the browser can’t play this video'))});
   const m={video:v,left:v,ver:1,duration:v.duration,last:-1,
-    aspect:v.videoWidth/v.videoHeight>3?v.videoWidth/2/v.videoHeight:v.videoWidth/v.videoHeight,
+    aspect:full||v.videoWidth/v.videoHeight>3?v.videoWidth/2/v.videoHeight:v.videoWidth/v.videoHeight,
     time:()=>v.currentTime,toggle(){v.paused?v.play():v.pause()},seek(t){v.currentTime=Math.max(0,Math.min(v.duration,t))},
     update(){if(v.currentTime!==m.last&&v.readyState>=2){m.last=v.currentTime;m.ver++}},
     dispose(){v.pause();v.removeAttribute('src');v.load();URL.revokeObjectURL(url)}};
