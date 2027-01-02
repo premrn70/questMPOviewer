@@ -16,16 +16,17 @@ input[type=range],canvas{width:100%}
 <body>
 <h1>3D photo and video player</h1>
 <label>Open files<input id="file" type="file" multiple></label>
-<label>Open a folder<input id="folder" type="file" webkitdirectory></label>
-<button id="prev">◀ Previous</button><button id="play">Play / Pause</button><button id="next">Next ▶</button>
-<button id="vr" disabled>View in 3D</button><button id="swap">Swap left and right</button>
-<p id="msg" role="status">Choose .mpo photos, Fujifilm .avi videos or converted side-by-side .mp4 videos.</p>
+<p id="msg" role="status">Open your 3D files (select several at once), then tap a name to play.</p>
+<div id="player" hidden>
+<button id="prev">⏮</button><button id="play">⏯</button><button id="next">⏭</button><button id="close">✕ Close</button>
 <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position">
 <canvas id="pv" width="1280" height="360"></canvas>
-<p>In 3D: trigger next, B or Y previous, A play or pause, X swap eyes, grip back or forward 10 seconds (left or right hand). Stick sideways changes depth position, up and down changes screen size.</p>
+</div>
+<div id="list"></div>
+<p>In 3D: trigger shows the menu and selects, A or X previous, B or Y next, grip closes the player, stick sideways changes depth, up and down zooms.</p>
 <script>
 const $=id=>document.getElementById(id);
-let files=[],index=0,media=null,swapped=false,session=null,gl,prog,tex,ref,width=2.4,shift=0,token=0,held={},sent='',ac=null;
+let files=[],index=0,media=null,swapped=false,session=null,gl,prog,tex,ref,width=2.4,shift=0,token=0,held={},sent='',ac=null,out=null,vol=.8,muted=false,menu=false,hover=null,drawn='',mtex,panel;
 const say=t=>$('msg').textContent=t;
 // An MPO is several JPEGs back to back. Walk each one so embedded thumbnails are skipped.
 function splitMPO(b){
@@ -55,12 +56,18 @@ function splitMPO(b){
 }
 
 
+function sound(){
+  if(!ac){ac=new AudioContext();out=ac.createGain();out.connect(ac.destination);setVol()}
+  ac.resume();
+}
+function setVol(){if(out)out.gain.value=muted?0:vol}
+
 // Photo: two still pictures.
 async function openMPO(f){
   const parts=splitMPO(new Uint8Array(await f.arrayBuffer()));
   if(parts.length<2)throw new Error('it holds only one image');
   const [left,right]=await Promise.all(parts.slice(0,2).map(p=>createImageBitmap(new Blob([p],{type:'image/jpeg'}))));
-  return {left,right,ver:1,aspect:left.width/left.height,duration:0,time:()=>0,toggle(){},seek(){},update(){},dispose(){}};
+  return {left,right,ver:1,aspect:left.width/left.height,duration:0,time:()=>0,toggle(){},seek(){},update(){},dispose(){},playing:()=>false,ended:()=>false};
 }
 
 // Side-by-side MP4 (converted on the PC): one video, each half is one eye.
@@ -71,7 +78,8 @@ async function openMP4(f){
   const v=document.createElement('video'),url=URL.createObjectURL(f);
   v.src=url;v.playsInline=true;v.preload='auto';
   await new Promise((ok,no)=>{v.onloadeddata=ok;v.onerror=()=>no(new Error('the browser can’t play this video'))});
-  const m={video:v,left:v,ver:1,duration:v.duration,last:-1,
+  sound();ac.createMediaElementSource(v).connect(out);
+  const m={playing:()=>!v.paused,ended:()=>v.ended,video:v,left:v,ver:1,duration:v.duration,last:-1,
     aspect:full||v.videoWidth/v.videoHeight>3?v.videoWidth/2/v.videoHeight:v.videoWidth/v.videoHeight,
     time:()=>v.currentTime,toggle(){v.paused?v.play():v.pause()},seek(t){v.currentTime=Math.max(0,Math.min(v.duration,t))},
     update(){if(v.currentTime!==m.last&&v.readyState>=2){m.last=v.currentTime;m.ver++}},
@@ -120,7 +128,7 @@ async function openAVI(f){
   const L=info.frames[a],R=info.frames[b],count=Math.min(L.length,R.length),fps=info.streams[a].fps;
   const pick=async([p,n])=>createImageBitmap(new Blob([withTables(new Uint8Array(await f.slice(p,p+n).arrayBuffer()))],{type:'image/jpeg'}));
   const snd=info.streams.find(s=>s.type==='auds');let audio=null;
-  ac??=new AudioContext();
+  sound();
   if(snd&&snd.bits===16&&info.sound.length){
     const raw=new Int16Array(await new Blob(info.sound.map(([p,n])=>f.slice(p,p+n))).arrayBuffer());
     const ch=snd.channels,len=Math.floor(raw.length/ch);
@@ -132,10 +140,10 @@ async function openAVI(f){
   function stop(){if(node){node.stop();node=null}}
   function start(){
     ac.resume();started=ac.currentTime;playing=true;
-    if(audio&&at<audio.duration){node=ac.createBufferSource();node.buffer=audio;node.connect(ac.destination);node.start(0,at)}
+    if(audio&&at<audio.duration){node=ac.createBufferSource();node.buffer=audio;node.connect(out);node.start(0,at)}
   }
   function halt(){at=now();playing=false;stop()}
-  const m={left:await pick(L[0]),right:await pick(R[0]),ver:1,duration:count/fps,time:now,
+  const m={playing:()=>playing,ended:()=>!playing&&at>=count/fps,left:await pick(L[0]),right:await pick(R[0]),ver:1,duration:count/fps,time:now,
     get aspect(){return m.left.width/m.left.height},
     toggle(){if(playing)halt();else{if(at>=m.duration)at=0;start()}},
     seek(t){const was=playing;halt();at=Math.max(0,Math.min(m.duration,t));if(was)start()},
@@ -162,8 +170,9 @@ async function load(n){
     const m=await(ext==='mpo'?openMPO(f):ext==='avi'?openAVI(f):openMP4(f));
     if(mine!==token){m.dispose();return}
     media=m;sent='';
-    $('vr').disabled=!navigator.xr;
+    $('player').hidden=false;
     say(`${f.name} (${index+1} of ${files.length})${navigator.xr?'':'. 3D needs the Quest browser and an https address.'}`);
+    [...$('list').children].forEach((b,i)=>b.disabled=i===index);
   }catch(e){if(mine===token)say(`Couldn’t open ${f.name}: ${e.message}.`)}
 }
 
@@ -174,10 +183,18 @@ function eyeSource(eye){
   return {img:e?media.right:media.left,scale:1,off:0,slot:e};
 }
 
+function step(d){if(files[index+d])load(index+d)}
+function advance(){if(media&&media.ended()&&files[index+1])load(index+1)}
+function closePlayer(){
+  token++;if(media){media.dispose();media=null}
+  menu=false;$('player').hidden=true;[...$('list').children].forEach(b=>b.disabled=false);
+  say('Tap a name to play, or open more files.');
+  if(session)session.end();
+}
 function preview(){
   requestAnimationFrame(preview);
   if(!media||session)return;
-  media.update();
+  media.update();advance();
   const c=$('pv').getContext('2d');c.clearRect(0,0,1280,360);
   const w=Math.min(640,360*media.aspect),h=w/media.aspect;
   for(const eye of [0,1]){
@@ -192,80 +209,147 @@ function initGL(){
   prog=gl.createProgram();
   const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);gl.attachShader(prog,o)};
   sh(gl.VERTEX_SHADER,`#version 300 es
-  uniform mat4 P,V;uniform vec2 h;out vec2 uv;
-  void main(){vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;uv=vec2(c.x*.5+.5,.5-c.y*.5);gl_Position=P*V*vec4(c*h,-2.,1.);}`);
+  uniform mat4 P,V;uniform vec2 h;uniform vec3 pos;out vec2 uv;
+  void main(){vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;uv=vec2(c.x*.5+.5,.5-c.y*.5);gl_Position=P*V*vec4(c*h+pos.xy,pos.z,1.);}`);
   sh(gl.FRAGMENT_SHADER,`#version 300 es
   precision highp float;uniform sampler2D t;uniform float s,k,off;in vec2 uv;out vec4 o;
   void main(){float x=uv.x+s;o=(x<0.||x>1.)?vec4(0,0,0,1):texture(t,vec2(x*k+off,uv.y));}`);
   gl.linkProgram(prog);
-  tex=[0,1].map(()=>{const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
+  panel=document.createElement('canvas');panel.width=1024;panel.height=256;
+  [mtex,...tex]=[0,1,2].map(()=>{const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
     for(const [p,v] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,p,v);
     return t});
 }
 
+// In-headset menu: drawn on a canvas, then shown as a panel just in front of the screen.
+const PW=1024,PH=256,PY=-.55,PZ=-1.6,HW=.8,HH=.2;
+const BUTTONS=[['⏮',()=>step(-1)],['⏪',()=>media&&media.seek(media.time()-10)],['⏯',()=>media&&media.toggle()],
+ ['⏩',()=>media&&media.seek(media.time()+10)],['⏭',()=>step(1)],['🔉',()=>{vol=Math.max(0,vol-.1);setVol()}],
+ ['🔇',()=>{muted=!muted;setVol()}],['🔊',()=>{vol=Math.min(1,vol+.1);muted=false;setVol()}],
+ ['⇄',()=>{swapped=!swapped;sent=''}],['3D−',()=>shift=Math.max(-.15,shift-.005)],['3D+',()=>shift=Math.min(.15,shift+.005)],['✕',closePlayer]];
+const clock=t=>`${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,'0')}`;
+const over=p=>p&&p.y>140?Math.floor((p.x-8)/84):-1;
+
+function drawMenu(){
+  const t=media?media.time():0,d=media?media.duration:0,on=media&&media.playing();
+  const key=[Math.floor(t*4),d,on,muted,Math.round(vol*10),swapped,shift.toFixed(3),index,hover&&Math.round(hover.x/6),hover&&Math.round(hover.y/6)].join();
+  if(key===drawn)return false;
+  drawn=key;
+  const c=panel.getContext('2d');c.clearRect(0,0,PW,PH);
+  c.fillStyle='rgba(10,25,40,.82)';c.fillRect(0,0,PW,PH);
+  c.textAlign='center';c.textBaseline='middle';c.font='28px system-ui';c.fillStyle='#fff';
+  c.fillText(files[index]?`${files[index].name}   ${clock(t)} / ${clock(d)}   vol ${muted?0:Math.round(vol*100)}`:'',PW/2,35,PW-40);
+  c.fillStyle='#567';c.fillRect(40,82,944,16);c.fillStyle='#f2c14e';c.fillRect(40,82,d?944*t/d:0,16);
+  c.font='40px system-ui';
+  BUTTONS.forEach(([label],i)=>{
+    const x=8+i*84;c.fillStyle=over(hover)===i?'#f2c14e':'#234';c.fillRect(x+4,145,76,90);
+    c.fillStyle=over(hover)===i?'#102':'#fff';c.fillText(i===2?(on?'⏸':'▶'):label,x+42,191,72);
+  });
+  if(hover){c.beginPath();c.arc(hover.x,hover.y,9,0,7);c.fillStyle='#f55';c.fill()}
+  return true;
+}
+
+// Where a controller is pointing on the menu panel, in canvas pixels.
+function aim(frameData,src){
+  const pose=frameData.getPose(src.targetRaySpace,ref);if(!pose)return null;
+  const m=pose.transform.matrix,k=(PZ-m[14])/-m[10];
+  if(!(k>0))return null;
+  const x=((m[12]-m[8]*k)/(2*HW)+.5)*PW,y=(.5-(m[13]-m[9]*k-PY)/(2*HH))*PH;
+  return x>=0&&x<=PW&&y>=0&&y<=PH?{x,y}:null;
+}
+
 function once(key,down,fn){if(down&&!held[key])fn();held[key]=down}
-function controls(){
+function controls(f){
+  hover=null;
   for(const src of session.inputSources){
     const g=src.gamepad;if(!g)continue;
     const h=src.handedness,x=g.axes[2]||0,y=g.axes[3]||0,down=i=>!!g.buttons[i]?.pressed;
     if(Math.abs(x)>.3&&Math.abs(x)>Math.abs(y))shift=Math.max(-.15,Math.min(.15,shift+x*.0006));
     if(Math.abs(y)>.3&&Math.abs(y)>Math.abs(x))width=Math.max(.8,Math.min(6,width-y*.02));
-    once(h+0,down(0),()=>load(index+1));
-    once(h+1,down(1),()=>media&&media.seek(media.time()+(h==='left'?-10:10)));
-    once(h+4,down(4),()=>{if(h==='left')swapped=!swapped;else media&&media.toggle();sent=''});
-    once(h+5,down(5),()=>load(index-1));
+    const p=menu?aim(f,src):null;if(p)hover=p;
+    once(h+0,down(0),()=>{
+      if(!menu){menu=true;drawn='';return}
+      if(!p){menu=false;return}
+      if(p.y>60&&p.y<125&&media)media.seek((p.x-40)/944*media.duration);
+      else if(BUTTONS[over(p)])BUTTONS[over(p)][1]();
+    });
+    once(h+1,down(1),closePlayer);
+    once(h+4,down(4),()=>step(-1));
+    once(h+5,down(5),()=>step(1));
   }
 }
 
 function frame(_,f){
   session.requestAnimationFrame(frame);
-  controls();
+  controls(f);advance();
   const pose=f.getViewerPose(ref),layer=session.renderState.baseLayer;
   if(!pose)return;
   gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);
   gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);
-  if(!media)return;
-  media.update();
-  const key=`${token}:${media.ver}:${swapped}`,fresh=key!==sent;sent=key;
+  if(media)media.update();
+  const key=`${token}:${media?media.ver:0}:${swapped}`,fresh=key!==sent;sent=key;
   gl.useProgram(prog);
   const u=n=>gl.getUniformLocation(prog,n);
   for(const view of pose.views){
-    const vp=layer.getViewport(view),right=view.eye==='right',s=eyeSource(right?1:0);
+    const vp=layer.getViewport(view),right=view.eye==='right';
     gl.viewport(vp.x,vp.y,vp.width,vp.height);
-    gl.bindTexture(gl.TEXTURE_2D,tex[s.slot]);
-    if(fresh&&!(media.video&&right))gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,s.img);
     gl.uniformMatrix4fv(u('P'),false,view.projectionMatrix);
     gl.uniformMatrix4fv(u('V'),false,view.transform.inverse.matrix);
+    if(media){
+    const s=eyeSource(right?1:0);
+    gl.bindTexture(gl.TEXTURE_2D,tex[s.slot]);
+    if(fresh&&!(media.video&&right))gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,s.img);
+    gl.uniform3f(u('pos'),0,0,-2);
     gl.uniform2f(u('h'),width/2,width/2/media.aspect);
     gl.uniform1f(u('s'),(right?-shift:shift)/2);
     gl.uniform1f(u('k'),s.scale);gl.uniform1f(u('off'),s.off);
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    }
+    if(menu){
+      gl.bindTexture(gl.TEXTURE_2D,mtex);
+      if(drawMenu())gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,panel);
+      gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+      gl.uniform3f(u('pos'),0,PY,PZ);gl.uniform2f(u('h'),HW,HH);
+      gl.uniform1f(u('s'),0);gl.uniform1f(u('k'),1);gl.uniform1f(u('off'),0);
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);gl.disable(gl.BLEND);
+    }
   }
 }
 
 function choose(list){
-  const found=[...list].filter(f=>/\.(mpo|avi|mp4)$/i.test(f.name)).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
-  if(!found.length){say('No .mpo, .avi or .mp4 files there.');return}
-  files=found;load(0);
+  const found=[...list].filter(f=>/\.(mpo|avi|mp4)$/i.test(f.name));
+  if(!found.length){say('No .mpo, .avi or .mp4 files chosen.');return}
+  // Keep earlier picks, so files can also be added one at a time.
+  const key=f=>f.name+f.size,all=new Map(files.map(f=>[key(f),f]));
+  found.forEach(f=>all.set(key(f),f));
+  const current=files[index];
+  files=[...all.values()].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+  if(current)index=files.indexOf(current);
+  $('list').replaceChildren(...files.map((f,i)=>{
+    const b=document.createElement('button');b.textContent=f.name;
+    b.onclick=()=>{sound();load(i);enterVR()};
+    return b;
+  }));
+  say('Tap a name to play.');
 }
-for(const id of ['file','folder'])$(id).onchange=e=>{ac??=new AudioContext();choose(e.target.files);e.target.value=''};
-$('prev').onclick=()=>load(index-1);$('next').onclick=()=>load(index+1);
-$('play').onclick=()=>media&&media.toggle();
-$('swap').onclick=()=>{swapped=!swapped};
-$('seek').oninput=e=>media&&media.seek(e.target.value/1000*media.duration);
-$('seek').onchange=e=>e.target.blur();
-$('vr').onclick=async()=>{
+async function enterVR(){
+  if(session||!navigator.xr)return;
   try{
     session=await navigator.xr.requestSession('immersive-vr');
-    session.onend=()=>{session=null};
+    session.onend=()=>{session=null;closePlayer()};
     if(!gl)initGL();
     await gl.makeXRCompatible();
-    sent='';
+    sent='';drawn='';menu=false;held={};
     session.updateRenderState({baseLayer:new XRWebGLLayer(session,gl)});
     ref=await session.requestReferenceSpace('local');
     session.requestAnimationFrame(frame);
   }catch(e){say(`3D didn’t start: ${e.message}. Open this page in the Quest browser over https.`)}
-};
+}
+$('file').onchange=e=>{choose(e.target.files);e.target.value=''};
+$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);$('close').onclick=closePlayer;
+$('play').onclick=()=>media&&media.toggle();
+$('seek').oninput=e=>media&&media.seek(e.target.value/1000*media.duration);
+$('seek').onchange=e=>e.target.blur();
 preview();
 </script>
 </body>
