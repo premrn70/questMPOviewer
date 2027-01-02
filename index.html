@@ -225,7 +225,7 @@ function initGL(){
 const PW=1024,PH=256,PY=-.55,PZ=-1.6,HW=.8,HH=.2;
 const BUTTONS=[['⏮',()=>step(-1)],['⏪',()=>media&&media.seek(media.time()-10)],['⏯',()=>media&&media.toggle()],
  ['⏩',()=>media&&media.seek(media.time()+10)],['⏭',()=>step(1)],['🔉−',()=>{vol=Math.max(0,vol-.1);setVol()}],
- ['🔇',()=>{muted=!muted;setVol()}],['🔊+',()=>{vol=Math.min(1,vol+.1);muted=false;setVol()}],
+ ['🔇',()=>{muted=!muted;setVol()}],['🔊+',()=>{vol=Math.min(2,vol+.1);muted=false;setVol()}],
  ['⇄',()=>{swapped=!swapped;sent=''}],['−',()=>shift=Math.max(-.15,shift-.01)],['+',()=>shift=Math.min(.15,shift+.01)],['✕',closePlayer],['0',()=>shift=0]];
 const clock=t=>`${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,'0')}`;
 // 12 is the centre of the depth box
