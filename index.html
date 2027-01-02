@@ -23,7 +23,7 @@ input[type=range],canvas{width:100%}
 <canvas id="pv" width="1280" height="360"></canvas>
 </div>
 <div id="list"></div>
-<p>In 3D: trigger shows the menu and selects, A or X previous, B or Y next, grip closes the player, stick sideways changes depth, up and down zooms.</p>
+<p>In 3D: trigger shows the menu and selects, grip plays or pauses, A or X previous, B or Y next, stick sideways jumps 10 seconds, up and down zooms, stick click closes the player. Depth is in the menu.</p>
 <script>
 const $=id=>document.getElementById(id);
 let files=[],index=0,media=null,swapped=false,session=null,gl,prog,tex,ref,width=2.4,shift=0,token=0,held={},sent='',ac=null,out=null,vol=.8,muted=false,menu=false,hover=null,drawn='',mtex,panel;
@@ -224,11 +224,23 @@ function initGL(){
 // In-headset menu: drawn on a canvas, then shown as a panel just in front of the screen.
 const PW=1024,PH=256,PY=-.55,PZ=-1.6,HW=.8,HH=.2;
 const BUTTONS=[['⏮',()=>step(-1)],['⏪',()=>media&&media.seek(media.time()-10)],['⏯',()=>media&&media.toggle()],
- ['⏩',()=>media&&media.seek(media.time()+10)],['⏭',()=>step(1)],['🔉',()=>{vol=Math.max(0,vol-.1);setVol()}],
- ['🔇',()=>{muted=!muted;setVol()}],['🔊',()=>{vol=Math.min(1,vol+.1);muted=false;setVol()}],
- ['⇄',()=>{swapped=!swapped;sent=''}],['3D−',()=>shift=Math.max(-.15,shift-.005)],['3D+',()=>shift=Math.min(.15,shift+.005)],['✕',closePlayer]];
+ ['⏩',()=>media&&media.seek(media.time()+10)],['⏭',()=>step(1)],['🔉−',()=>{vol=Math.max(0,vol-.1);setVol()}],
+ ['🔇',()=>{muted=!muted;setVol()}],['🔊+',()=>{vol=Math.min(1,vol+.1);muted=false;setVol()}],
+ ['⇄',()=>{swapped=!swapped;sent=''}],['−',()=>shift=Math.max(-.15,shift-.01)],['+',()=>shift=Math.min(.15,shift+.01)],['✕',closePlayer]];
 const clock=t=>`${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,'0')}`;
 const over=p=>p&&p.y>140?Math.floor((p.x-8)/84):-1;
+
+const BX=130,BW=764;
+function eyesIcon(c,x,y){
+  c.save();c.strokeStyle=c.fillStyle;c.lineWidth=4;
+  for(const ex of [x-19,x+19]){
+    c.beginPath();c.ellipse(ex,y-14,15,10,0,0,7);c.stroke();
+    c.beginPath();c.arc(ex,y-14,5,0,7);c.fill();
+  }
+  c.beginPath();c.moveTo(x-26,y+18);c.lineTo(x+26,y+18);
+  for(const d of [-1,1]){c.moveTo(x+d*15,y+7);c.lineTo(x+d*28,y+18);c.lineTo(x+d*15,y+29)}
+  c.stroke();c.restore();
+}
 
 function drawMenu(){
   const t=media?media.time():0,d=media?media.duration:0,on=media&&media.playing();
@@ -239,12 +251,23 @@ function drawMenu(){
   c.fillStyle='rgba(10,25,40,.82)';c.fillRect(0,0,PW,PH);
   c.textAlign='center';c.textBaseline='middle';c.font='28px system-ui';c.fillStyle='#fff';
   c.fillText(files[index]?`${files[index].name}   ${clock(t)} / ${clock(d)}   vol ${muted?0:Math.round(vol*100)}`:'',PW/2,35,PW-40);
-  c.fillStyle='#567';c.fillRect(40,82,944,16);c.fillStyle='#f2c14e';c.fillRect(40,82,d?944*t/d:0,16);
+  c.fillStyle='#567';c.fillRect(BX,88,BW,16);c.fillStyle='#f2c14e';c.fillRect(BX,88,d?BW*t/d:0,16);
+  c.fillStyle='#fff';c.fillText(clock(t),66,96,110);c.fillText(clock(d),958,96,110);
+  if(d&&hover&&hover.y>60&&hover.y<120&&hover.x>=BX&&hover.x<=BX+BW){
+    c.fillStyle='#000';c.fillRect(hover.x-50,54,100,30);c.fillStyle='#f2c14e';c.fillText(clock((hover.x-BX)/BW*d),hover.x,70,96);
+    c.fillRect(hover.x-1,86,3,20);
+  }
   c.font='40px system-ui';
   BUTTONS.forEach(([label],i)=>{
     const x=8+i*84;c.fillStyle=over(hover)===i?'#f2c14e':'#234';c.fillRect(x+4,145,76,90);
-    c.fillStyle=over(hover)===i?'#102':'#fff';c.fillText(i===2?(on?'⏸':'▶'):label,x+42,191,72);
+    c.fillStyle=over(hover)===i?'#102':'#fff';
+    if(label==='⇄')eyesIcon(c,x+42,190);else c.fillText(i===2?(on?'⏸':'▶'):label,x+42,191,72);
   });
+  // depth gauge above the − and + buttons: red marker at either end
+  const gx=8+9*84+4,gw=160,at=(shift+.15)/.3,end=at<.01||at>.99;
+  c.fillStyle='#567';c.fillRect(gx,127,gw,12);c.fillStyle='#fff';c.fillRect(gx+gw/2-1,122,2,22);
+  c.fillStyle=end?'#f55':'#f2c14e';c.fillRect(gx+at*(gw-10),122,10,22);
+  c.font='18px system-ui';c.fillStyle='#fff';c.fillText(end?(at<.5?'nearest':'farthest'):'depth',gx-45,133,80);
   if(hover){c.beginPath();c.arc(hover.x,hover.y,9,0,7);c.fillStyle='#f55';c.fill()}
   return true;
 }
@@ -264,16 +287,19 @@ function controls(f){
   for(const src of session.inputSources){
     const g=src.gamepad;if(!g)continue;
     const h=src.handedness,x=g.axes[2]||0,y=g.axes[3]||0,down=i=>!!g.buttons[i]?.pressed;
-    if(Math.abs(x)>.3&&Math.abs(x)>Math.abs(y))shift=Math.max(-.15,Math.min(.15,shift+x*.0006));
+    // one 10 s jump per flick: the stick must return to the centre before the next
+    if(Math.abs(x)<.3)held[h+'x']=false;
+    else if(Math.abs(x)>.7&&Math.abs(x)>Math.abs(y)&&!held[h+'x']){held[h+'x']=true;if(media)media.seek(media.time()+(x>0?10:-10))}
     if(Math.abs(y)>.3&&Math.abs(y)>Math.abs(x))width=Math.max(.8,Math.min(6,width-y*.02));
     const p=menu?aim(f,src):null;if(p)hover=p;
     once(h+0,down(0),()=>{
       if(!menu){menu=true;drawn='';return}
       if(!p){menu=false;return}
-      if(p.y>60&&p.y<125&&media)media.seek((p.x-40)/944*media.duration);
+      if(p.y>60&&p.y<120&&media)media.seek(Math.max(0,Math.min(1,(p.x-BX)/BW))*media.duration);
       else if(BUTTONS[over(p)])BUTTONS[over(p)][1]();
     });
-    once(h+1,down(1),closePlayer);
+    once(h+1,down(1),()=>media&&media.toggle());
+    once(h+3,down(3),closePlayer);
     once(h+4,down(4),()=>step(-1));
     once(h+5,down(5),()=>step(1));
   }
