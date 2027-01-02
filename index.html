@@ -226,9 +226,10 @@ const PW=1024,PH=256,PY=-.55,PZ=-1.6,HW=.8,HH=.2;
 const BUTTONS=[['⏮',()=>step(-1)],['⏪',()=>media&&media.seek(media.time()-10)],['⏯',()=>media&&media.toggle()],
  ['⏩',()=>media&&media.seek(media.time()+10)],['⏭',()=>step(1)],['🔉−',()=>{vol=Math.max(0,vol-.1);setVol()}],
  ['🔇',()=>{muted=!muted;setVol()}],['🔊+',()=>{vol=Math.min(1,vol+.1);muted=false;setVol()}],
- ['⇄',()=>{swapped=!swapped;sent=''}],['−',()=>shift=Math.max(-.15,shift-.01)],['+',()=>shift=Math.min(.15,shift+.01)],['✕',closePlayer]];
+ ['⇄',()=>{swapped=!swapped;sent=''}],['−',()=>shift=Math.max(-.15,shift-.01)],['+',()=>shift=Math.min(.15,shift+.01)],['✕',closePlayer],['0',()=>shift=0]];
 const clock=t=>`${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,'0')}`;
-const over=p=>p&&p.y>140?Math.floor((p.x-8)/84):-1;
+// 12 is the centre of the depth box
+const over=p=>p&&p.y>140?(Math.abs(p.x-848)<24?12:Math.floor((p.x-8)/84)):-1;
 
 const BX=130,BW=764;
 function swapIcon(c,x,y){
@@ -242,6 +243,7 @@ function depthBox(c){
   const x=8+9*84+4,mid=x+80,o=over(hover);
   c.fillStyle='#234';c.fillRect(x,145,160,90);
   if(o===9||o===10){c.fillStyle='#456';c.fillRect(o===9?x:mid,145,80,90)}
+  if(o===12){c.fillStyle='#678';c.fillRect(mid-24,145,48,90)}
   c.fillStyle='#fff';c.font='40px system-ui';c.fillText('−',x+12,190);c.fillText('+',x+148,190);
   c.lineWidth=4;
   for(const [cx,color] of [[mid,'#fff'],[mid+shift/.15*38,'#f2c14e']]){
@@ -255,7 +257,8 @@ function drawMenu(){
   if(key===drawn)return false;
   drawn=key;
   const c=panel.getContext('2d');c.clearRect(0,0,PW,PH);
-  c.fillStyle='rgba(10,25,40,.82)';c.fillRect(0,0,PW,PH);
+  c.fillStyle='rgba(10,25,40,.2)';c.fillRect(0,0,PW,PH);
+  c.shadowColor='#000';c.shadowBlur=6;
   c.textAlign='center';c.textBaseline='middle';c.font='28px system-ui';c.fillStyle='#fff';
   c.fillText(files[index]?`${files[index].name}   ${clock(t)} / ${clock(d)}   vol ${muted?0:Math.round(vol*100)}`:'',PW/2,35,PW-40);
   c.fillStyle='#567';c.fillRect(BX,88,BW,16);c.fillStyle='#f2c14e';c.fillRect(BX,88,d?BW*t/d:0,16);
@@ -266,7 +269,7 @@ function drawMenu(){
   }
   c.font='40px system-ui';
   BUTTONS.forEach(([label],i)=>{
-    const x=8+i*84;if(i===9||i===10)return;
+    const x=8+i*84;if(i===9||i===10||i===12)return;
     c.fillStyle=over(hover)===i?'#f2c14e':'#234';c.fillRect(x+4,145,76,90);
     c.fillStyle=over(hover)===i?'#102':'#fff';
     if(label==='⇄')swapIcon(c,x+42,190);else c.fillText(i===2?(on?'⏸':'▶'):label,x+42,191,72);
